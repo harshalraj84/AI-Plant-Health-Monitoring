@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+*.pyc
+data/sensor_data/readings.csv
+data/sensor_data/decisions.csv
+data/sensor_data/leaf_state.json
+.venv/

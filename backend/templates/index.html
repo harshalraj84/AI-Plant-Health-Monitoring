@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plant Health Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3"></script>
+<style>
+  :root { --bg:#f6f7f4; --card:#fff; --ink:#1d2a1f; --muted:#6b776d; --ok:#2e7d32; --warn:#c77700; --bad:#c62828; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:16px 24px; background:#1d2a1f; color:#fff; }
+  header select { font-size:15px; padding:4px 8px; }
+  main { padding:20px 24px; max-width:1200px; margin:auto; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .tile { background:var(--card); border-radius:10px; padding:14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .tile .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .tile .value { font-size:26px; font-weight:600; margin-top:4px; }
+  .tile .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(460px,1fr)); gap:16px; margin-top:20px; }
+  .chart { background:var(--card); border-radius:10px; padding:14px; height:280px; }
+  .reason { margin-top:12px; font-size:14px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <strong>AI Plant Health Monitoring</strong>
+  <label>Plant
+    <select id="plant">{% for p in plants %}<option>{{ p }}</option>{% endfor %}</select>
+  </label>
+</header>
+<main>
+  <div class="tiles">
+    <div class="tile"><div class="label">Soil moisture</div><div class="value" id="t-moist">–</div></div>
+    <div class="tile"><div class="label">Temperature</div><div class="value" id="t-temp">–</div></div>
+    <div class="tile"><div class="label">Humidity</div><div class="value" id="t-hum">–</div></div>
+    <div class="tile"><div class="label">Light</div><div class="value" id="t-light">–</div></div>
+    <div class="tile"><div class="label">Leaf status</div><div class="value" id="t-leaf">–</div><div class="sub" id="t-conf"></div></div>
+    <div class="tile"><div class="label">Predicted (6 h)</div><div class="value" id="t-pred">–</div></div>
+    <div class="tile"><div class="label">PHI</div><div class="value" id="t-phi">–</div><div class="sub" id="t-phiparts"></div></div>
+    <div class="tile"><div class="label">Irrigation</div><div class="value" id="t-irr">–</div><div class="sub" id="t-strat"></div></div>
+  </div>
+  <div class="reason" id="reason"></div>
+  <div class="charts">
+    <div class="chart"><canvas id="c-moist"></canvas></div>
+    <div class="chart"><canvas id="c-phi"></canvas></div>
+    <div class="chart"><canvas id="c-env"></canvas></div>
+    <div class="chart"><canvas id="c-water"></canvas></div>
+  </div>
+</main>
+<script>
+const HORIZON_MS = 6 * 3600 * 1000;   // predictor horizon - keep in sync with training
+const charts = {};
+const timeAxis = { type: "time", time: { tooltipFormat: "dd MMM HH:mm" } };
+
+function lineChart(id, datasets, yTitle, extraScales = {}) {
+  return new Chart(document.getElementById(id), {
+    type: "line",
+    data: { datasets },
+    options: { animation: false, maintainAspectRatio: false, parsing: false,
+      elements: { point: { radius: 0 } }, interaction: { mode: "index", intersect: false },
+      scales: { x: timeAxis, y: { title: { display: true, text: yTitle } }, ...extraScales } }
+  });
+}
+
+charts.moist = lineChart("c-moist", [
+  { label: "Actual moisture %", data: [], borderColor: "#1565c0" },
+  { label: "Predicted (shifted +6 h)", data: [], borderColor: "#ef6c00", borderDash: [5, 4] },
+], "Soil moisture %");
+charts.phi = lineChart("c-phi", [{ label: "PHI", data: [], borderColor: "#2e7d32" }], "PHI (0-100)");
+charts.env = lineChart("c-env", [
+  { label: "Temperature °C", data: [], borderColor: "#c62828", yAxisID: "y" },
+  { label: "Humidity %", data: [], borderColor: "#00838f", yAxisID: "y" },
+], "°C / %");
+charts.water = new Chart(document.getElementById("c-water"), {
+  type: "bar", data: { datasets: [{ label: "Water per event (ml)", data: [], backgroundColor: "#42a5f5" }] },
+  options: { animation: false, maintainAspectRatio: false, parsing: false,
+    scales: { x: timeAxis, y: { title: { display: true, text: "ml" } } } }
+});
+
+const fmt = (v, unit, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : `${(+v).toFixed(d)}${unit}`;
+
+async function refresh() {
+  const pid = document.getElementById("plant").value;
+  const [hist, status] = await Promise.all([
+    fetch(`/api/history?plant_id=${pid}&hours=48`).then(r => r.json()),
+    fetch(`/api/status`).then(r => r.json()),
+  ]);
+  const t = r => new Date(r.timestamp.replace(" ", "T")).getTime();
+  charts.moist.data.datasets[0].data = hist.map(r => ({ x: t(r), y: r.soil_moisture }));
+  charts.moist.data.datasets[1].data = hist.map(r => ({ x: t(r) + HORIZON_MS, y: r.predicted_moisture }));
+  charts.phi.data.datasets[0].data = hist.map(r => ({ x: t(r), y: r.phi }));
+  charts.env.data.datasets[0].data = hist.map(r => ({ x: t(r), y: r.temperature }));
+  charts.env.data.datasets[1].data = hist.map(r => ({ x: t(r), y: r.humidity }));
+  charts.water.data.datasets[0].data = hist.filter(r => r.water).map(r => ({ x: t(r), y: r.water_ml }));
+  Object.values(charts).forEach(c => c.update());
+
+  const last = hist[hist.length - 1];
+  if (!last) return;
+  document.getElementById("t-moist").textContent = fmt(last.soil_moisture, "%");
+  document.getElementById("t-temp").textContent = fmt(last.temperature, "°C");
+  document.getElementById("t-hum").textContent = fmt(last.humidity, "%");
+  document.getElementById("t-light").textContent = fmt(last.light, " lx", 0);
+  document.getElementById("t-pred").textContent = fmt(last.predicted_moisture, "%");
+  const phiEl = document.getElementById("t-phi");
+  phiEl.textContent = fmt(last.phi, "", 0);
+  phiEl.style.color = last.phi >= 70 ? "var(--ok)" : last.phi >= 50 ? "var(--warn)" : "var(--bad)";
+  document.getElementById("t-phiparts").textContent =
+    `soil ${fmt(last.soil_score, "", 0)} · env ${fmt(last.env_score, "", 0)} · leaf ${fmt(last.leaf_score, "", 0)}`;
+  const leaf = status.leaf_state[pid];
+  document.getElementById("t-leaf").textContent = leaf ? leaf.label : "no image";
+  document.getElementById("t-conf").textContent = leaf ? `${(leaf.confidence * 100).toFixed(0)}% confidence` : "";
+  const irr = document.getElementById("t-irr");
+  irr.textContent = last.water ? `ON ${last.duration_s}s` : "OFF";
+  irr.style.color = last.water ? "#1565c0" : "var(--muted)";
+  document.getElementById("t-strat").textContent = `strategy: ${last.strategy}`;
+  document.getElementById("reason").textContent = `Last decision (${last.timestamp}): ${last.reason}`;
+}
+document.getElementById("plant").addEventListener("change", refresh);
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

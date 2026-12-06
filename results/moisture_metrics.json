@@ -1,0 +1,21 @@
+{
+  "chosen": "Linear Regression",
+  "results": {
+    "Naive (future = current)": {
+      "MAE": 6.929,
+      "RMSE": 8.031,
+      "R2": -0.694
+    },
+    "Linear Regression": {
+      "MAE": 2.989,
+      "RMSE": 3.566,
+      "R2": 0.666
+    },
+    "Random Forest": {
+      "MAE": 2.92,
+      "RMSE": 3.554,
+      "R2": 0.668
+    }
+  },
+  "horizon_hours": 6
+}
